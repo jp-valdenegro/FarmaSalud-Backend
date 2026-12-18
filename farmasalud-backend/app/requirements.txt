@@ -1,0 +1,4 @@
+oracledb>=2.0
+pymongo>=4.6
+# solo para las pruebas automáticas sin servidores:
+mongomock>=4.1

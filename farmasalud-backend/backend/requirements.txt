@@ -1,0 +1,8 @@
+fastapi>=0.110
+uvicorn>=0.29
+oracledb>=2.0
+pymongo>=4.6
+# solo para pruebas sin servidores:
+mongomock>=4.1
+httpx>=0.27
+pytest>=8

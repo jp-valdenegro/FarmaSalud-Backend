@@ -1,0 +1,652 @@
+CODIGO EVA 2
+SET SERVEROUTPUT ON;
+
+CREATE OR REPLACE FUNCTION fn_descuento_vigente (
+    p_id_cliente IN cliente.id_cliente%TYPE
+) RETURN NUMBER IS
+    v_descuento categoria_cliente.descuento_pct%TYPE;
+BEGIN
+    SELECT
+        cat.descuento_pct
+    INTO v_descuento
+    FROM
+             cliente c
+        JOIN categoria_cliente cat ON cat.id_categoria = c.id_categoria
+    WHERE
+        c.id_cliente = p_id_cliente;
+
+    RETURN v_descuento;
+EXCEPTION
+    WHEN no_data_found THEN
+        RETURN 0;
+END fn_descuento_vigente;
+/
+
+CREATE OR REPLACE FUNCTION fn_categoria_por_monto (
+    p_monto IN NUMBER
+) RETURN NUMBER IS
+    v_categoria categoria_cliente.id_categoria%TYPE;
+BEGIN
+    SELECT
+        MAX(id_categoria)
+    INTO v_categoria
+    FROM
+        categoria_cliente
+    WHERE
+        consumo_minimo <= nvl(p_monto, 0);
+
+    RETURN nvl(v_categoria, 1);
+END fn_categoria_por_monto;
+/
+
+CREATE OR REPLACE FUNCTION fn_monto_con_descuento (
+    p_id_cliente IN cliente.id_cliente%TYPE,
+    p_monto      IN NUMBER
+) RETURN NUMBER IS
+BEGIN
+    RETURN round(p_monto *(1 - fn_descuento_vigente(p_id_cliente)),
+                 0);
+END fn_monto_con_descuento;
+/
+
+CREATE OR REPLACE FUNCTION fn_total_ventas_global RETURN NUMBER IS
+    v_total NUMBER(12) := 0;
+BEGIN
+    SELECT
+        nvl(
+            sum(monto_total),
+            0
+        )
+    INTO v_total
+    FROM
+        venta;
+
+    RETURN v_total;
+END fn_total_ventas_global;
+/
+
+CREATE OR REPLACE FUNCTION fn_clientes_sin_categoria RETURN NUMBER IS
+    v_total NUMBER := 0;
+BEGIN
+    SELECT
+        COUNT(*)
+    INTO v_total
+    FROM
+        cliente
+    WHERE
+        id_categoria IS NULL;
+
+    RETURN v_total;
+END fn_clientes_sin_categoria;
+/
+
+CREATE OR REPLACE PROCEDURE sp_recalcular_todas_categorias IS
+
+    TYPE t_num_tab IS
+        TABLE OF NUMBER;
+    v_ids        t_num_tab;
+    v_cat_actual t_num_tab;
+    v_montos     t_num_tab;
+    v_cat_nueva  t_num_tab := t_num_tab();
+    v_chg_id     t_num_tab := t_num_tab();
+    v_chg_ant    t_num_tab := t_num_tab();
+    v_chg_nueva  t_num_tab := t_num_tab();
+    v_procesados NUMBER := 0;
+BEGIN
+    SELECT
+        c.id_cliente,
+        c.id_categoria,
+        nvl(
+            sum(v.monto_total),
+            0
+        )
+    BULK COLLECT
+    INTO
+        v_ids,
+        v_cat_actual,
+        v_montos
+    FROM
+        cliente c
+        LEFT JOIN venta   v ON v.id_cliente = c.id_cliente
+    GROUP BY
+        c.id_cliente,
+        c.id_categoria
+    ORDER BY
+        c.id_cliente;
+
+    v_procesados := v_ids.count;
+    v_cat_nueva.extend(v_procesados);
+    FOR i IN 1..v_procesados LOOP
+        v_cat_nueva(i) := fn_categoria_por_monto(v_montos(i));
+        IF nvl(
+            v_cat_actual(i),
+            -1
+        ) <> v_cat_nueva(i) THEN
+            v_chg_id.extend;
+            v_chg_id(v_chg_id.count) := v_ids(i);
+            v_chg_ant.extend;
+            v_chg_ant(v_chg_ant.count) := v_cat_actual(i);
+            v_chg_nueva.extend;
+            v_chg_nueva(v_chg_nueva.count) := v_cat_nueva(i);
+        END IF;
+
+    END LOOP;
+
+    IF v_chg_id.count > 0 THEN
+        FORALL j IN 1..v_chg_id.count
+            UPDATE cliente
+            SET
+                id_categoria = v_chg_nueva(j)
+            WHERE
+                id_cliente = v_chg_id(j);
+
+        FORALL j IN 1..v_chg_id.count
+            INSERT INTO log_cambio_categoria (
+                id_log,
+                id_cliente,
+                categoria_anterior,
+                categoria_nueva
+            ) VALUES ( seq_log_cat.NEXTVAL,
+                       v_chg_id(j),
+                       v_chg_ant(j),
+                       v_chg_nueva(j) );
+
+    END IF;
+
+    dbms_output.put_line('[RECALCULO] Clientes revisados: '
+                         || v_procesados
+                         || ' | Cambios de categoría: '
+                         || v_chg_id.count);
+END sp_recalcular_todas_categorias;
+/
+
+CREATE OR REPLACE PROCEDURE sp_registrar_detalle_venta (
+    p_id_venta    IN venta.id_venta%TYPE,
+    p_id_producto IN producto.id_producto%TYPE,
+    p_cantidad    IN detalle_venta.cantidad%TYPE
+) IS
+
+    v_precio   producto.precio%TYPE;
+    v_stock    producto.stock%TYPE;
+    v_existe   NUMBER;
+    v_subtotal detalle_venta.subtotal%TYPE;
+BEGIN
+    IF p_cantidad IS NULL
+       OR p_cantidad <= 0 THEN
+        raise_application_error(-20004, 'Cantidad inválida: debe ser mayor que 0.');
+    END IF;
+
+    SELECT
+        COUNT(*)
+    INTO v_existe
+    FROM
+        venta
+    WHERE
+        id_venta = p_id_venta;
+
+    IF v_existe = 0 THEN
+        raise_application_error(-20002, 'La venta '
+                                        || p_id_venta
+                                        || ' no existe.');
+    END IF;
+
+    BEGIN
+        SELECT
+            precio,
+            stock
+        INTO
+            v_precio,
+            v_stock
+        FROM
+            producto
+        WHERE
+            id_producto = p_id_producto
+        FOR UPDATE;
+
+    EXCEPTION
+        WHEN no_data_found THEN
+            raise_application_error(-20003, 'El producto '
+                                            || p_id_producto
+                                            || ' no existe.');
+    END;
+
+    IF v_stock < p_cantidad THEN
+        raise_application_error(-20001, 'Stock insuficiente para el producto '
+                                        || p_id_producto
+                                        || ' (disponible: '
+                                        || v_stock
+                                        || ').');
+    END IF;
+
+    v_subtotal := v_precio * p_cantidad;
+    INSERT INTO detalle_venta (
+        id_detalle,
+        id_venta,
+        id_producto,
+        cantidad,
+        precio_unitario,
+        subtotal
+    ) VALUES ( seq_detalle.NEXTVAL,
+               p_id_venta,
+               p_id_producto,
+               p_cantidad,
+               v_precio,
+               v_subtotal );
+
+    UPDATE venta
+    SET
+        monto_total = monto_total + v_subtotal
+    WHERE
+        id_venta = p_id_venta;
+
+END sp_registrar_detalle_venta;
+/
+
+CREATE OR REPLACE PROCEDURE sp_resumen_ventas_periodo (
+    p_desde         IN DATE,
+    p_hasta         IN DATE,
+    p_total_periodo OUT NUMBER
+) IS
+
+    e_periodo_invalido EXCEPTION;
+    v_cant_ventas NUMBER := 0;
+    CURSOR cur_productos (
+        p_ini DATE,
+        p_fin DATE
+    ) IS
+    SELECT
+        p.nombre_producto,
+        SUM(dv.cantidad) AS unidades,
+        SUM(dv.subtotal) AS monto
+    FROM
+             venta v
+        JOIN detalle_venta dv ON dv.id_venta = v.id_venta
+        JOIN producto      p ON p.id_producto = dv.id_producto
+    WHERE
+            v.fecha_venta >= trunc(p_ini)
+        AND v.fecha_venta < trunc(p_fin) + 1
+    GROUP BY
+        p.nombre_producto
+    ORDER BY
+        monto DESC;
+
+BEGIN
+    IF p_desde > p_hasta THEN
+        RAISE e_periodo_invalido;
+    END IF;
+    SELECT
+        COUNT(*),
+        nvl(
+            sum(monto_total),
+            0
+        )
+    INTO
+        v_cant_ventas,
+        p_total_periodo
+    FROM
+        venta
+    WHERE
+            fecha_venta >= trunc(p_desde)
+        AND fecha_venta < trunc(p_hasta) + 1;
+
+    dbms_output.put_line('[RESUMEN] Período '
+                         || to_char(p_desde, 'DD/MM/YYYY')
+                         || ' - '
+                         || to_char(p_hasta, 'DD/MM/YYYY')
+                         || ' | Ventas: '
+                         || v_cant_ventas
+                         || ' | Total: $'
+                         || p_total_periodo);
+
+    FOR r_prod IN cur_productos(p_desde, p_hasta) LOOP
+        dbms_output.put_line('   '
+                             || rpad(r_prod.nombre_producto, 35)
+                             || ' unidades: '
+                             || r_prod.unidades
+                             || ' | monto: $'
+                             || r_prod.monto);
+    END LOOP;
+
+EXCEPTION
+    WHEN e_periodo_invalido THEN
+        raise_application_error(-20005, 'La fecha de inicio es posterior a la fecha de término.');
+END sp_resumen_ventas_periodo;
+/
+
+CREATE OR REPLACE PACKAGE pkg_fidelizacion IS
+    c_version CONSTANT VARCHAR2(10) := '2.0';
+    FUNCTION fn_total_comprado (
+        p_id_cliente IN cliente.id_cliente%TYPE
+    ) RETURN NUMBER;
+
+    FUNCTION fn_ejecuciones RETURN NUMBER;
+
+    PROCEDURE sp_recalcular_categoria (
+        p_id_cliente IN cliente.id_cliente%TYPE
+    );
+
+    PROCEDURE sp_recalcular_masivo;
+
+    PROCEDURE sp_reporte_cliente (
+        p_id_cliente IN cliente.id_cliente%TYPE
+    );
+
+END pkg_fidelizacion;
+/
+
+CREATE OR REPLACE PACKAGE BODY pkg_fidelizacion IS
+
+    c_prefijo     CONSTANT VARCHAR2(12) := '[FIDELIZ]';
+    v_ejecuciones NUMBER := 0;
+
+    PROCEDURE pr_registrar_cambio (
+        p_id_cliente IN NUMBER,
+        p_anterior   IN NUMBER,
+        p_nueva      IN NUMBER
+    ) IS
+    BEGIN
+        INSERT INTO log_cambio_categoria (
+            id_log,
+            id_cliente,
+            categoria_anterior,
+            categoria_nueva
+        ) VALUES ( seq_log_cat.NEXTVAL,
+                   p_id_cliente,
+                   p_anterior,
+                   p_nueva );
+
+    END pr_registrar_cambio;
+
+    FUNCTION fn_categoria_para_total (
+        p_total IN NUMBER
+    ) RETURN NUMBER IS
+    BEGIN
+        RETURN fn_categoria_por_monto(p_total);
+    END fn_categoria_para_total;
+
+    FUNCTION fn_total_comprado (
+        p_id_cliente IN cliente.id_cliente%TYPE
+    ) RETURN NUMBER IS
+        v_total NUMBER := 0;
+    BEGIN
+        SELECT
+            nvl(
+                sum(monto_total),
+                0
+            )
+        INTO v_total
+        FROM
+            venta
+        WHERE
+            id_cliente = p_id_cliente;
+
+        RETURN v_total;
+    END fn_total_comprado;
+
+    FUNCTION fn_ejecuciones RETURN NUMBER IS
+    BEGIN
+        RETURN v_ejecuciones;
+    END fn_ejecuciones;
+
+    PROCEDURE sp_recalcular_categoria (
+        p_id_cliente IN cliente.id_cliente%TYPE
+    ) IS
+        v_actual cliente.id_categoria%TYPE;
+        v_total  NUMBER;
+        v_nueva  NUMBER;
+    BEGIN
+        v_ejecuciones := v_ejecuciones + 1;
+        SELECT
+            id_categoria
+        INTO v_actual
+        FROM
+            cliente
+        WHERE
+            id_cliente = p_id_cliente;
+
+        v_total := fn_total_comprado(p_id_cliente);
+        v_nueva := fn_categoria_para_total(v_total);
+        IF nvl(v_actual, -1) <> v_nueva THEN
+            UPDATE cliente
+            SET
+                id_categoria = v_nueva
+            WHERE
+                id_cliente = p_id_cliente;
+
+            pr_registrar_cambio(p_id_cliente, v_actual, v_nueva);
+            dbms_output.put_line(c_prefijo
+                                 || ' Cliente '
+                                 || p_id_cliente
+                                 || ': '
+                                 || nvl(
+                to_char(v_actual),
+                'sin cat.'
+            )
+                                 || ' -> '
+                                 || v_nueva);
+
+        END IF;
+
+    EXCEPTION
+        WHEN no_data_found THEN
+            raise_application_error(-20010, 'Cliente '
+                                            || p_id_cliente
+                                            || ' no existe.');
+    END sp_recalcular_categoria;
+
+    PROCEDURE sp_recalcular_masivo IS
+    BEGIN
+        v_ejecuciones := v_ejecuciones + 1;
+        sp_recalcular_todas_categorias;
+        dbms_output.put_line(c_prefijo
+                             || ' Recálculo masivo. Llamada N° '
+                             || v_ejecuciones);
+    END sp_recalcular_masivo;
+
+    PROCEDURE sp_reporte_cliente (
+        p_id_cliente IN cliente.id_cliente%TYPE
+    ) IS
+
+        v_nombre VARCHAR2(105);
+        v_cat    VARCHAR2(30);
+        CURSOR cur_compras (
+            p_id NUMBER
+        ) IS
+        SELECT
+            v.id_venta,
+            v.fecha_venta,
+            v.monto_total
+        FROM
+            venta v
+        WHERE
+            v.id_cliente = p_id
+        ORDER BY
+            v.fecha_venta;
+
+    BEGIN
+        SELECT
+            c.nombre
+            || ' '
+            || c.apellido,
+            nvl(cat.nombre_categoria, 'Sin categoría')
+        INTO
+            v_nombre,
+            v_cat
+        FROM
+            cliente           c
+            LEFT JOIN categoria_cliente cat ON cat.id_categoria = c.id_categoria
+        WHERE
+            c.id_cliente = p_id_cliente;
+
+        dbms_output.put_line('Cliente '
+                             || p_id_cliente
+                             || ' - '
+                             || v_nombre
+                             || ' | '
+                             || v_cat
+                             || ' | Descuento: '
+                             ||(fn_descuento_vigente(p_id_cliente) * 100)
+                             || '% | Total: $'
+                             || fn_total_comprado(p_id_cliente));
+
+        FOR r IN cur_compras(p_id_cliente) LOOP
+            dbms_output.put_line('   Venta '
+                                 || r.id_venta
+                                 || ' '
+                                 || to_char(r.fecha_venta, 'DD/MM/YYYY')
+                                 || ' $'
+                                 || r.monto_total);
+        END LOOP;
+
+    EXCEPTION
+        WHEN no_data_found THEN
+            raise_application_error(-20010, 'Cliente '
+                                            || p_id_cliente
+                                            || ' no existe.');
+    END sp_reporte_cliente;
+
+END pkg_fidelizacion;
+/
+
+CREATE OR REPLACE TRIGGER trg_detalle_stock BEFORE
+    INSERT ON detalle_venta
+    FOR EACH ROW
+DECLARE
+    v_stock producto.stock%TYPE;
+BEGIN
+    SELECT
+        stock
+    INTO v_stock
+    FROM
+        producto
+    WHERE
+        id_producto = :new.id_producto
+    FOR UPDATE;
+
+    IF v_stock < :new.cantidad THEN
+        raise_application_error(-20001,
+                                'Stock insuficiente para el producto '
+                                || :new.id_producto
+                                || ' (disponible: '
+                                || v_stock
+                                || ').');
+
+    END IF;
+
+    UPDATE producto
+    SET
+        stock = stock - :new.cantidad
+    WHERE
+        id_producto = :new.id_producto;
+
+END trg_detalle_stock;
+/
+
+CREATE OR REPLACE TRIGGER trg_producto_hist_precio BEFORE
+    UPDATE OF precio ON producto
+    FOR EACH ROW
+    WHEN ( new.precio <> old.precio )
+BEGIN
+    IF :new.precio <= 0 THEN
+        raise_application_error(-20020,
+                                'El precio del producto '
+                                || :old.id_producto
+                                || ' debe ser mayor que 0.');
+    END IF;
+
+    INSERT INTO hist_precio (
+        id_hist,
+        id_producto,
+        precio_anterior,
+        precio_nuevo
+    ) VALUES ( seq_hist_precio.NEXTVAL,
+               :old.id_producto,
+               :old.precio,
+               :new.precio );
+
+END trg_producto_hist_precio;
+/
+
+CREATE OR REPLACE TRIGGER trg_producto_auditoria AFTER
+    INSERT OR UPDATE OR DELETE ON producto
+DECLARE
+    v_operacion VARCHAR2(10);
+BEGIN
+    IF inserting THEN
+        v_operacion := 'INSERT';
+    ELSIF updating THEN
+        v_operacion := 'UPDATE';
+    ELSE
+        v_operacion := 'DELETE';
+    END IF;
+
+    INSERT INTO log_auditoria (
+        id_log,
+        tabla,
+        operacion,
+        detalle
+    ) VALUES ( seq_log_aud.NEXTVAL,
+               'PRODUCTO',
+               v_operacion,
+               'Sentencia '
+               || v_operacion
+               || ' ejecutada por '
+               || user );
+
+END trg_producto_auditoria;
+/
+
+CREATE OR REPLACE TRIGGER trg_venta_categoria FOR
+    INSERT OR UPDATE OF monto_total ON venta
+COMPOUND TRIGGER
+    TYPE t_clientes IS
+        TABLE OF NUMBER INDEX BY PLS_INTEGER;
+    g_clientes t_clientes;
+    BEFORE STATEMENT IS BEGIN
+        g_clientes.DELETE;
+    END BEFORE STATEMENT;
+    AFTER EACH ROW IS BEGIN
+        g_clientes(:new.id_cliente) := :new.id_cliente;
+    END AFTER EACH ROW;
+    AFTER STATEMENT IS
+        v_id PLS_INTEGER;
+    BEGIN
+        v_id := g_clientes.first;
+        WHILE v_id IS NOT NULL LOOP
+            pkg_fidelizacion.sp_recalcular_categoria(v_id);
+            v_id := g_clientes.next(v_id);
+        END LOOP;
+
+    END AFTER STATEMENT;
+END trg_venta_categoria;
+/
+
+SELECT
+    object_type,
+    object_name,
+    status
+FROM
+    user_objects
+WHERE
+    object_type IN ( 'FUNCTION', 'PROCEDURE', 'PACKAGE', 'PACKAGE BODY', 'TRIGGER' )
+    AND object_name IN ( 'FN_DESCUENTO_VIGENTE', 'FN_CATEGORIA_POR_MONTO', 'FN_MONTO_CON_DESCUENTO', 'FN_TOTAL_VENTAS_GLOBAL', 'FN_CLIENTES_SIN_CATEGORIA'
+    ,
+                         'SP_RECALCULAR_TODAS_CATEGORIAS', 'SP_REGISTRAR_DETALLE_VENTA', 'SP_RESUMEN_VENTAS_PERIODO', 'PKG_FIDELIZACION'
+                         , 'TRG_DETALLE_STOCK',
+                         'TRG_PRODUCTO_HIST_PRECIO', 'TRG_PRODUCTO_AUDITORIA', 'TRG_VENTA_CATEGORIA' )
+ORDER BY
+    object_type,
+    object_name;
+
+SELECT
+    name,
+    type,
+    line,
+    position,
+    text
+FROM
+    user_errors
+ORDER BY
+    name,
+    type,
+    sequence;

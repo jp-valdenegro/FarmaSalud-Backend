@@ -1,0 +1,58 @@
+codigo para limpiar los datos que ejecutamos
+SET SERVEROUTPUT ON;
+
+DECLARE
+
+    TYPE t_names IS TABLE OF VARCHAR2(30);
+    v_names t_names := t_names(
+
+        'TRG_VENTA_CATEGORIA', 'TRG_DETALLE_STOCK', 'TRG_PRODUCTO_HIST_PRECIO',
+        'TRG_PRODUCTO_AUDITORIA', 'TRG_ACTUALIZA_STOCK', 'TRG_ACTUALIZA_CATEGORIA',
+
+        -- EFT (Vicente)
+        'SP_REPORTE_FIDELIZACION', 'SP_RESUMEN_CLIENTE_CURSOR',
+        'SP_MOSTRAR_RESUMEN_CLIENTE', 'SP_RESUMEN_CLIENTE', 'FN_PRODUCTO_FAVORITO',
+        'FN_TICKET_PROMEDIO', 'FN_ULTIMAS_COMPRAS', 'PKG_FARMA_TIPOS', 'REPORTE_FIDELIZACION',
+
+        'PKG_FIDELIZACION', 'PKG_GESTION_FIDELIZACION',
+
+        'SP_RECALCULAR_TODAS_CATEGORIAS', 'SP_REGISTRAR_DETALLE_VENTA',
+        'SP_RESUMEN_VENTAS_PERIODO',
+
+        'FN_DESCUENTO_VIGENTE', 'FN_CATEGORIA_POR_MONTO', 'FN_MONTO_CON_DESCUENTO',
+        'FN_TOTAL_VENTAS_GLOBAL', 'FN_CLIENTES_SIN_CATEGORIA',
+
+        'LOG_AUDITORIA', 'HIST_PRECIO', 'LOG_CAMBIO_CATEGORIA',
+        'DETALLE_VENTA', 'VENTA', 'CLIENTE', 'PRODUCTO', 'CATEGORIA_CLIENTE',
+
+        'SEQ_LOG_AUD', 'SEQ_HIST_PRECIO', 'SEQ_LOG_CAT', 'SEQ_DETALLE', 'SEQ_VENTA'
+    );
+    v_tipo user_objects.object_type%TYPE;
+BEGIN
+    FOR i IN 1 .. v_names.COUNT LOOP
+
+        BEGIN
+            SELECT object_type
+              INTO v_tipo
+              FROM user_objects
+             WHERE object_name = v_names(i)
+               AND object_type IN ('TRIGGER', 'PACKAGE', 'PROCEDURE',
+                                   'FUNCTION', 'TABLE', 'SEQUENCE')
+               AND ROWNUM = 1;
+        EXCEPTION
+            WHEN NO_DATA_FOUND THEN
+                CONTINUE;
+        END;
+
+        IF v_tipo = 'TABLE' THEN
+            EXECUTE IMMEDIATE 'DROP TABLE ' || v_names(i) || ' CASCADE CONSTRAINTS PURGE';
+        ELSE
+            EXECUTE IMMEDIATE 'DROP ' || v_tipo || ' ' || v_names(i);
+        END IF;
+
+        DBMS_OUTPUT.PUT_LINE('Eliminado: ' || v_tipo || ' ' || v_names(i));
+    END LOOP;
+
+    DBMS_OUTPUT.PUT_LINE('Limpieza terminada.');
+END;
+/

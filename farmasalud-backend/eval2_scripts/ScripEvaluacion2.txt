@@ -1,0 +1,124 @@
+TABLAS EVA 2
+CREATE TABLE categoria_cliente (
+    id_categoria     NUMBER(3)    PRIMARY KEY,
+    nombre_categoria VARCHAR2(30) NOT NULL,
+    descuento_pct    NUMBER(4,2)  NOT NULL,
+    consumo_minimo   NUMBER(10)   NOT NULL
+);
+
+CREATE TABLE cliente (
+    id_cliente     NUMBER(6)    PRIMARY KEY,
+    rut            VARCHAR2(12) NOT NULL UNIQUE,
+    nombre         VARCHAR2(50) NOT NULL,
+    apellido       VARCHAR2(50) NOT NULL,
+    fecha_registro DATE         DEFAULT SYSDATE NOT NULL,
+    id_categoria   NUMBER(3),
+    CONSTRAINT fk_cliente_cat FOREIGN KEY (id_categoria)
+        REFERENCES categoria_cliente(id_categoria)
+);
+
+CREATE TABLE producto (
+    id_producto     NUMBER(6)     PRIMARY KEY,
+    nombre_producto VARCHAR2(100) NOT NULL,
+    precio          NUMBER(8)     NOT NULL,
+    stock           NUMBER(6)     NOT NULL,
+    CONSTRAINT ck_producto_stock CHECK (stock >= 0)
+);
+
+
+CREATE TABLE venta (
+    id_venta    NUMBER(8)  PRIMARY KEY,
+    id_cliente  NUMBER(6)  NOT NULL,
+    fecha_venta DATE       DEFAULT SYSDATE NOT NULL,
+    monto_total NUMBER(10) DEFAULT 0 NOT NULL,
+    CONSTRAINT fk_venta_cliente FOREIGN KEY (id_cliente)
+        REFERENCES cliente(id_cliente)
+);
+
+CREATE TABLE detalle_venta (
+    id_detalle      NUMBER(8)  PRIMARY KEY,
+    id_venta        NUMBER(8)  NOT NULL,
+    id_producto     NUMBER(6)  NOT NULL,
+    cantidad        NUMBER(4)  NOT NULL,
+    precio_unitario NUMBER(8)  NOT NULL,
+    subtotal        NUMBER(10) NOT NULL,
+    CONSTRAINT fk_det_venta FOREIGN KEY (id_venta)    REFERENCES venta(id_venta),
+    CONSTRAINT fk_det_prod  FOREIGN KEY (id_producto) REFERENCES producto(id_producto),
+    CONSTRAINT ck_det_cant  CHECK (cantidad > 0)
+);
+
+
+CREATE TABLE log_cambio_categoria (
+    id_log             NUMBER(8)    PRIMARY KEY,
+    id_cliente         NUMBER(6)    NOT NULL,
+    categoria_anterior NUMBER(3),
+    categoria_nueva    NUMBER(3)    NOT NULL,
+    fecha_cambio       DATE         DEFAULT SYSDATE NOT NULL,
+    usuario            VARCHAR2(30) DEFAULT USER NOT NULL,
+    CONSTRAINT fk_log_cat_cli FOREIGN KEY (id_cliente)
+        REFERENCES cliente(id_cliente)
+);
+
+CREATE TABLE hist_precio (
+    id_hist         NUMBER(8)    PRIMARY KEY,
+    id_producto     NUMBER(6)    NOT NULL,
+    precio_anterior NUMBER(8),
+    precio_nuevo    NUMBER(8)    NOT NULL,
+    fecha_cambio    DATE         DEFAULT SYSDATE NOT NULL,
+    usuario         VARCHAR2(30) DEFAULT USER NOT NULL,
+    CONSTRAINT fk_hist_prod FOREIGN KEY (id_producto)
+        REFERENCES producto(id_producto)
+);
+
+CREATE TABLE log_auditoria (
+    id_log    NUMBER(8)    PRIMARY KEY,
+    tabla     VARCHAR2(30) NOT NULL,
+    operacion VARCHAR2(10) NOT NULL,
+    usuario   VARCHAR2(30) DEFAULT USER NOT NULL,
+    fecha     DATE         DEFAULT SYSDATE NOT NULL,
+    detalle   VARCHAR2(200)
+);
+
+
+CREATE SEQUENCE seq_venta        START WITH 1005 INCREMENT BY 1 NOCACHE;
+CREATE SEQUENCE seq_detalle      START WITH 6    INCREMENT BY 1 NOCACHE;
+CREATE SEQUENCE seq_log_cat      START WITH 1    INCREMENT BY 1 NOCACHE;
+CREATE SEQUENCE seq_hist_precio  START WITH 1    INCREMENT BY 1 NOCACHE;
+CREATE SEQUENCE seq_log_aud      START WITH 1    INCREMENT BY 1 NOCACHE;
+
+
+INSERT INTO categoria_cliente VALUES (1, 'Bronce',     0.05, 0);
+INSERT INTO categoria_cliente VALUES (2, 'Plata',      0.10, 150000);
+INSERT INTO categoria_cliente VALUES (3, 'Oro',        0.15, 300000);
+INSERT INTO categoria_cliente VALUES (4, 'Platinium',  0.20, 500000);
+
+INSERT INTO cliente VALUES (101, '15.234.567-8', 'Carlos',  'Mendoza',  TO_DATE('2023-01-15','YYYY-MM-DD'), 1);
+INSERT INTO cliente VALUES (102, '18.876.543-2', 'María',   'González', TO_DATE('2023-03-20','YYYY-MM-DD'), 2);
+INSERT INTO cliente VALUES (103, '12.345.678-9', 'Roberto', 'Silva',    TO_DATE('2022-11-05','YYYY-MM-DD'), 3);
+INSERT INTO cliente VALUES (104, '20.112.233-4', 'Ana',     'Rojas',    TO_DATE('2024-02-10','YYYY-MM-DD'), NULL);
+INSERT INTO cliente VALUES (105, '16.555.444-1', 'Pedro',   'Morales',  TO_DATE('2024-05-01','YYYY-MM-DD'), 1);
+
+INSERT INTO producto VALUES (501, 'Paracetamol 500mg (16 comp)',    2500,  150);
+INSERT INTO producto VALUES (502, 'Ibuprofeno 600mg (20 comp)',     3800,  120);
+INSERT INTO producto VALUES (503, 'Vitamina C 1000mg Efervescente', 8900,   80);
+INSERT INTO producto VALUES (504, 'Termómetro Digital Infrarrojo',  18500,  30);
+
+INSERT INTO venta VALUES (1001, 101, TO_DATE('2024-06-01','YYYY-MM-DD'), 11400);
+INSERT INTO venta VALUES (1002, 101, TO_DATE('2024-07-15','YYYY-MM-DD'), 18500);
+INSERT INTO venta VALUES (1003, 102, TO_DATE('2024-08-10','YYYY-MM-DD'), 185000);
+INSERT INTO venta VALUES (1004, 103, TO_DATE('2024-09-01','YYYY-MM-DD'), 178000);
+
+INSERT INTO detalle_venta VALUES (1, 1001, 501, 1,  2500,  2500);
+INSERT INTO detalle_venta VALUES (2, 1001, 503, 1,  8900,  8900);
+INSERT INTO detalle_venta VALUES (3, 1002, 504, 1,  18500, 18500);
+INSERT INTO detalle_venta VALUES (4, 1003, 504, 10, 18500, 185000);
+INSERT INTO detalle_venta VALUES (5, 1004, 503, 20, 8900,  178000);
+
+COMMIT;
+
+
+SELECT v.id_venta, v.monto_total, SUM(d.subtotal) AS suma_detalle
+  FROM venta v
+  JOIN detalle_venta d ON d.id_venta = v.id_venta
+ GROUP BY v.id_venta, v.monto_total
+HAVING v.monto_total <> SUM(d.subtotal);

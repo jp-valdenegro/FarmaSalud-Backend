@@ -1,0 +1,238 @@
+codigo para ejecutar las pruebas
+SET SERVEROUTPUT ON;
+
+SELECT c.id_cliente,
+       c.nombre,
+       fn_descuento_vigente(c.id_cliente) AS descuento
+  FROM cliente c
+ ORDER BY c.id_cliente;
+
+SELECT v.id_venta,
+       v.monto_total,
+       fn_categoria_por_monto(v.monto_total) AS categoria_que_corresponde
+  FROM venta v
+ ORDER BY v.id_venta;
+
+SELECT fn_total_ventas_global    AS total_global,
+       fn_clientes_sin_categoria AS sin_categoria
+  FROM dual;
+
+SELECT v.id_venta,
+       v.id_cliente,
+       v.monto_total,
+       fn_monto_con_descuento(v.id_cliente, v.monto_total) AS monto_neto
+  FROM venta v
+ ORDER BY v.id_venta;
+
+DECLARE
+    v_total_global NUMBER;
+BEGIN
+    v_total_global := fn_total_ventas_global;
+    DBMS_OUTPUT.PUT_LINE('Total global de ventas: $' || v_total_global);
+
+    FOR r_cli IN (SELECT id_cliente, nombre FROM cliente ORDER BY id_cliente) LOOP
+        DBMS_OUTPUT.PUT_LINE('Cliente ' || r_cli.id_cliente
+                             || ' (' || r_cli.nombre || ')'
+                             || ' descuento: '
+                             || (fn_descuento_vigente(r_cli.id_cliente) * 100) || '%');
+    END LOOP;
+END;
+/
+
+SELECT id_cliente, nombre, id_categoria FROM cliente ORDER BY id_cliente;
+
+BEGIN
+    sp_recalcular_todas_categorias;
+    COMMIT;
+END;
+/
+
+SELECT id_cliente, nombre, id_categoria FROM cliente ORDER BY id_cliente;
+
+SELECT id_log, id_cliente, categoria_anterior, categoria_nueva, usuario
+  FROM log_cambio_categoria
+ ORDER BY id_log;
+
+DECLARE
+    v_venta venta.id_venta%TYPE := seq_venta.NEXTVAL;
+BEGIN
+    INSERT INTO venta (id_venta, id_cliente) VALUES (v_venta, 105);
+
+    sp_registrar_detalle_venta(v_venta, 503, 2);
+    sp_registrar_detalle_venta(v_venta, 504, 1);
+
+    DBMS_OUTPUT.PUT_LINE('Venta creada: ' || v_venta);
+    COMMIT;
+END;
+/
+
+SELECT id_venta, id_cliente, monto_total
+  FROM venta
+ WHERE id_venta = (SELECT MAX(id_venta) FROM venta);
+
+SELECT id_producto, nombre_producto, stock
+  FROM producto
+ WHERE id_producto IN (503, 504)
+ ORDER BY id_producto;
+
+BEGIN
+    sp_registrar_detalle_venta(1001, 504, 999);
+EXCEPTION WHEN OTHERS THEN
+    DBMS_OUTPUT.PUT_LINE('ESPERADO: ' || SQLERRM);
+END;
+/
+
+BEGIN
+    sp_registrar_detalle_venta(9999, 503, 1);
+EXCEPTION WHEN OTHERS THEN
+    DBMS_OUTPUT.PUT_LINE('ESPERADO: ' || SQLERRM);
+END;
+/
+
+BEGIN
+    sp_registrar_detalle_venta(1001, 503, 0);
+EXCEPTION WHEN OTHERS THEN
+    DBMS_OUTPUT.PUT_LINE('ESPERADO: ' || SQLERRM);
+END;
+/
+
+DECLARE
+    v_total NUMBER;
+BEGIN
+    sp_resumen_ventas_periodo(TO_DATE('2024-01-01','YYYY-MM-DD'),
+                              TO_DATE('2024-12-31','YYYY-MM-DD'),
+                              v_total);
+    DBMS_OUTPUT.PUT_LINE('Total OUT recibido: ' || v_total);
+END;
+/
+
+DECLARE
+    v_dummy NUMBER;
+BEGIN
+    sp_resumen_ventas_periodo(SYSDATE, SYSDATE - 10, v_dummy);
+EXCEPTION WHEN OTHERS THEN
+    DBMS_OUTPUT.PUT_LINE('ESPERADO: ' || SQLERRM);
+END;
+/
+
+SELECT c.id_cliente,
+       pkg_fidelizacion.fn_total_comprado(c.id_cliente) AS total
+  FROM cliente c
+ ORDER BY c.id_cliente;
+
+BEGIN
+    DBMS_OUTPUT.PUT_LINE('Versión del package: ' || pkg_fidelizacion.c_version);
+    DBMS_OUTPUT.PUT_LINE('Ejecuciones en esta sesión: ' || pkg_fidelizacion.fn_ejecuciones);
+END;
+/
+
+BEGIN
+    UPDATE cliente SET id_categoria = 3 WHERE id_cliente = 101;
+    pkg_fidelizacion.sp_recalcular_categoria(101);
+    COMMIT;
+END;
+/
+
+BEGIN
+    pkg_fidelizacion.sp_recalcular_categoria(102);
+END;
+/
+
+BEGIN
+    pkg_fidelizacion.sp_recalcular_categoria(9999);
+EXCEPTION WHEN OTHERS THEN
+    DBMS_OUTPUT.PUT_LINE('ESPERADO: ' || SQLERRM);
+END;
+/
+
+BEGIN
+    pkg_fidelizacion.sp_recalcular_masivo;
+    COMMIT;
+END;
+/
+
+DECLARE
+    v_antes NUMBER := pkg_fidelizacion.fn_ejecuciones;
+BEGIN
+    pkg_fidelizacion.sp_recalcular_categoria(102);
+    DBMS_OUTPUT.PUT_LINE('Contador antes: ' || v_antes
+                         || ' | después: ' || pkg_fidelizacion.fn_ejecuciones);
+END;
+/
+
+BEGIN
+    pkg_fidelizacion.sp_reporte_cliente(103);
+END;
+/
+
+BEGIN
+    EXECUTE IMMEDIATE
+        'BEGIN DBMS_OUTPUT.PUT_LINE(pkg_fidelizacion.v_ejecuciones); END;';
+EXCEPTION WHEN OTHERS THEN
+    DBMS_OUTPUT.PUT_LINE('ESPERADO (privado inaccesible): ' || SQLERRM);
+END;
+/
+
+SELECT stock AS stock_antes FROM producto WHERE id_producto = 503;
+
+DECLARE
+    v_venta venta.id_venta%TYPE := seq_venta.NEXTVAL;
+BEGIN
+    INSERT INTO venta (id_venta, id_cliente) VALUES (v_venta, 103);
+    sp_registrar_detalle_venta(v_venta, 503, 3);
+    COMMIT;
+    DBMS_OUTPUT.PUT_LINE('Venta ' || v_venta || ' registrada.');
+END;
+/
+
+SELECT stock AS stock_despues FROM producto WHERE id_producto = 503;
+
+BEGIN
+    INSERT INTO detalle_venta
+        (id_detalle, id_venta, id_producto, cantidad, precio_unitario, subtotal)
+    VALUES
+        (seq_detalle.NEXTVAL, 1001, 504, 9000, 18500, 1);
+EXCEPTION WHEN OTHERS THEN
+    DBMS_OUTPUT.PUT_LINE('ESPERADO: ' || SQLERRM);
+    ROLLBACK;
+END;
+/
+
+UPDATE producto SET precio = 9000 WHERE id_producto = 503;
+COMMIT;
+
+SELECT id_producto, precio_anterior, precio_nuevo, usuario
+  FROM hist_precio
+ ORDER BY id_hist;
+
+BEGIN
+    UPDATE producto SET precio = 0 WHERE id_producto = 503;
+EXCEPTION WHEN OTHERS THEN
+    DBMS_OUTPUT.PUT_LINE('ESPERADO: ' || SQLERRM);
+    ROLLBACK;
+END;
+/
+
+SELECT id_log, tabla, operacion, detalle
+  FROM log_auditoria
+ ORDER BY id_log;
+
+DECLARE
+    v_venta venta.id_venta%TYPE := seq_venta.NEXTVAL;
+BEGIN
+    INSERT INTO venta (id_venta, id_cliente) VALUES (v_venta, 104);
+    sp_registrar_detalle_venta(v_venta, 504, 10);
+    COMMIT;
+END;
+/
+
+UPDATE venta
+   SET monto_total = monto_total
+ WHERE id_cliente IN (101, 102, 103);
+COMMIT;
+
+SELECT id_cliente, nombre, id_categoria FROM cliente ORDER BY id_cliente;
+
+SELECT id_log, id_cliente, categoria_anterior, categoria_nueva, usuario
+  FROM log_cambio_categoria
+ ORDER BY id_log;
